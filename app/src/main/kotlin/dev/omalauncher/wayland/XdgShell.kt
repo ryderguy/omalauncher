@@ -1,5 +1,6 @@
 package dev.omalauncher.wayland
 
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -162,6 +163,11 @@ class XdgSurface(
         } else if (!hasContent && mapped) {
             mapped = false
             initialCommitDone = false
+            Log.i(
+                TAG,
+                "toplevel unmapped resource=${toplevel?.id} client=${System.identityHashCode(client)} " +
+                    "appId=${toplevel?.appId}",
+            )
             // xdg-shell: a client unmapped by a null buffer waits for a configure before mapping again.
             toplevel?.forgetConfigure()
             toplevel?.let { client.server.windowManager.toplevelDestroyed(it) }
@@ -171,6 +177,10 @@ class XdgSurface(
 
     override fun onDestroy() {
         if (surface.role === this) surface.role = null
+    }
+
+    private companion object {
+        const val TAG = "wl.xdg"
     }
 }
 
@@ -201,7 +211,10 @@ class XdgToplevel(
         args: Args,
     ) {
         when (opcode) {
-            0 -> destroy()
+            0 -> {
+                Log.i(TAG, "client destroyed toplevel resource=$id client=${System.identityHashCode(client)} appId=$appId")
+                destroy()
+            }
             2 -> title = args.string().orEmpty()
             3 -> appId = args.string().orEmpty()
             else -> Unit // move/resize/maximize/etc.: every window fills its Android task
@@ -232,11 +245,23 @@ class XdgToplevel(
         configuredWidth = -1
     }
 
-    fun close() = send(event(1))
+    fun close() {
+        Log.i(TAG, "sending xdg_toplevel.close resource=$id client=${System.identityHashCode(client)} alive=${client.alive}")
+        send(event(1))
+    }
 
     override fun onDestroy() {
+        Log.i(
+            TAG,
+            "toplevel resource destroyed resource=$id client=${System.identityHashCode(client)} " +
+                "clientAlive=${client.alive} appId=$appId",
+        )
         client.server.windowManager.toplevelDestroyed(this)
         if (xdg.toplevel === this) xdg.toplevel = null
+    }
+
+    private companion object {
+        const val TAG = "wl.xdg"
     }
 }
 

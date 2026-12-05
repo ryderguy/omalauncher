@@ -77,15 +77,21 @@ class LinuxWindowActivity : InstantActivity() {
         if (intent.data?.host == TerminalWindows.HOST) return createTerminal()
         val window = runtime.wm.windowByHandle(intent.data?.lastPathSegment)
         if (window == null) {
+            Log.w(TAG, "create activity=${System.identityHashCode(this)} missing window handle=${intent.data?.lastPathSegment}")
             finishAndRemoveTask()
             return
         }
         this.window = window
+        Log.i(TAG, "create activity=${System.identityHashCode(this)} handle=${runtime.wm.handleOf(window)}")
         setInstantContent {
             LeftToRight { AppWindow(runtime, window) }
-            BackHandler { backInstantly() }
+            BackHandler {
+                Log.i(TAG, "back activity=${System.identityHashCode(this)} handle=${intent.data?.lastPathSegment}")
+                backInstantly()
+            }
             LaunchedEffect(window) {
                 snapshotFlow { window in runtime.wm.appWindows }.first { !it }
+                Log.i(TAG, "toplevel removed activity=${System.identityHashCode(this)} handle=${intent.data?.lastPathSegment}")
                 closeInstantly()
             }
             val label = runtime.displayName(window.appId, window.title)
@@ -209,6 +215,10 @@ class LinuxWindowActivity : InstantActivity() {
     }
 
     override fun onDestroy() {
+        Log.i(
+            TAG,
+            "destroy activity=${System.identityHashCode(this)} finishing=$isFinishing handle=${window?.let(runtime.wm::handleOf)}",
+        )
         super.onDestroy()
         terminal?.let { t ->
             if (runtime.keyboard.target === terminalView) runtime.keyboard.target = null
@@ -216,7 +226,7 @@ class LinuxWindowActivity : InstantActivity() {
             if (isFinishing) runtime.terminalWindows.close(t)
         }
         val w = window ?: return
-        if (isFinishing && w in runtime.wm.appWindows) runtime.wm.close(w)
+        Log.i(TAG, "window viewer destroyed activity=${System.identityHashCode(this)} handle=${runtime.wm.handleOf(w)}")
     }
 
     // Lint flags super.dispatchKeyEvent: ComponentActivity marks its override @RestrictTo, but Activity's is public API.
@@ -351,9 +361,15 @@ private class WindowSurfaceView(
     private val window: XdgToplevel,
 ) : SurfaceView(context),
     SurfaceHolder.Callback {
-    private val renderer = WindowRenderer(runtime.server, window)
+    private var renderer = WindowRenderer(runtime.server, window)
+    private var surfaceBackground = 0xFF1A1B26.toInt()
 
-    var background by renderer::background
+    var background: Int
+        get() = surfaceBackground
+        set(value) {
+            surfaceBackground = value
+            renderer.background = value
+        }
 
     private var surfaceWidth = 0
     private var surfaceHeight = 0
@@ -378,16 +394,28 @@ private class WindowSurfaceView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        logLifecycle("onAttachedToWindow")
+        if (renderer.isReleased || !renderer.threadAlive) {
+            if (!renderer.isReleased) renderer.release()
+            renderer =
+                WindowRenderer(runtime.server, window).also {
+                    it.background = surfaceBackground
+                    it.visibleHeight = visibleHeight
+                }
+        }
         window.renderer = renderer
     }
 
     override fun onDetachedFromWindow() {
+        logLifecycle("onDetachedFromWindow")
         if (window.renderer === renderer) window.renderer = null
         renderer.release()
         super.onDetachedFromWindow()
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) = Unit
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        logLifecycle("surfaceCreated", holder)
+    }
 
     override fun surfaceChanged(
         holder: SurfaceHolder,
@@ -397,9 +425,32 @@ private class WindowSurfaceView(
     ) {
         surfaceWidth = width
         surfaceHeight = height
+        logLifecycle("surfaceChanged", holder, format)
         renderer.attach(holder.surface, width, height)
         layoutWindow()
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) = renderer.detach()
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        logLifecycle("surfaceDestroyed", holder)
+        renderer.detach()
+    }
+
+    private fun logLifecycle(
+        event: String,
+        holder: SurfaceHolder? = null,
+        format: Int? = null,
+    ) {
+        val surface = holder?.surface
+        Log.i(
+            TAG,
+            "$event view=${System.identityHashCode(this)} renderer=${renderer.identity} " +
+                "released=${renderer.isReleased} threadAlive=${renderer.threadAlive} " +
+                "attached=$isAttachedToWindow surface=${surface?.let(System::identityHashCode)} " +
+                "valid=${surface?.isValid} format=${format ?: "-"} size=${surfaceWidth}x$surfaceHeight",
+        )
+    }
+
+    private companion object {
+        const val TAG = "linux-window-surface"
+    }
 }

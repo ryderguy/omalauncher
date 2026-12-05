@@ -231,21 +231,33 @@ typedef struct {
 
 JNIEXPORT jlong JNICALL FN(windowCreate)(JNIEnv *env, jclass cls, jobject surface, jint width, jint height, jboolean translucent) {
     ANativeWindow *w = ANativeWindow_fromSurface(env, surface);
-    if (!w) return 0;
+    if (!w) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "ANativeWindow_fromSurface returned null");
+        return 0;
+    }
     // Opaque unless translucent: we fill every pixel, so SurfaceFlinger needn't blend the window.
-    if (ANativeWindow_setBuffersGeometry(w, width, height, translucent ? WINDOW_FORMAT_RGBA_8888 : WINDOW_FORMAT_RGBX_8888) != 0) {
+    int result = ANativeWindow_setBuffersGeometry(w, width, height, translucent ? WINDOW_FORMAT_RGBA_8888 : WINDOW_FORMAT_RGBX_8888);
+    if (result != 0) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "ANativeWindow_setBuffersGeometry failed: %d", result);
         ANativeWindow_release(w);
         return 0;
     }
     Window *win = calloc(1, sizeof(Window));
+    if (!win) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "allocating native window failed");
+        ANativeWindow_release(w);
+        return 0;
+    }
     win->window = w;
     win->translucent = translucent;
+    __android_log_print(ANDROID_LOG_INFO, TAG, "created native window %p size=%dx%d", (void *) win, width, height);
     return (jlong) (intptr_t) win;
 }
 
 JNIEXPORT void JNICALL FN(windowRelease)(JNIEnv *env, jclass cls, jlong ptr) {
     Window *win = (Window *) (intptr_t) ptr;
     if (!win) return;
+    __android_log_print(ANDROID_LOG_INFO, TAG, "released native window %p", (void *) win);
     if (win->locked) ANativeWindow_unlockAndPost(win->window);
     ANativeWindow_release(win->window);
     free(win);

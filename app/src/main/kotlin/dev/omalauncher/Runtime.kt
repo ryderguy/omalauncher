@@ -249,12 +249,13 @@ class Runtime(
         }
         wm.created = { window -> if (followsTerminalFont(window.appId)) terminalFont.track(window) }
         wm.focusGained = { window -> wm.zoom(window, terminalFont.catchUp(window)) }
-        wm.openAppWindow = { handle ->
-            // Recents shows the activity's manifest label, not the task description's: hence the aliases in the manifest.
-            val window = wm.windowByHandle(handle)
-            val name = window?.let { displayName(it.appId, it.title) }
-            openWindowTask(name, agentOf(window?.appId.orEmpty(), name), "omarchy://window/$handle")
-        }
+        wm.openAppWindow = { handle -> wm.windowByHandle(handle)?.let(::openAppWindow) }
+    }
+
+    private fun openAppWindow(window: XdgToplevel) {
+        val handle = wm.handleOf(window) ?: return
+        val name = displayName(window.appId, window.title)
+        openWindowTask(name, agentOf(window.appId, name), "omarchy://window/$handle")
     }
 
     private fun openWindowTask(
@@ -649,8 +650,10 @@ class Runtime(
         val task =
             context.getSystemService(ActivityManager::class.java).appTasks.firstOrNull {
                 runCatching { it.taskInfo?.baseIntent?.data?.lastPathSegment }.getOrNull() == handle
-            } ?: return false
-        return runCatching { task.moveToFront() }.isSuccess
+            }
+        if (task != null && runCatching { task.moveToFront() }.isSuccess) return true
+        openAppWindow(window)
+        return true
     }
 
     fun displayName(

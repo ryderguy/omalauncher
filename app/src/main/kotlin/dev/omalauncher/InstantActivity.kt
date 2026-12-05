@@ -11,6 +11,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.KeyEvent
 import android.window.SplashScreen
 import androidx.activity.ComponentActivity
@@ -53,6 +54,7 @@ abstract class InstantActivity : ComponentActivity() {
     final override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (application !is App) {
+            Log.w(TAG, "finishing ${javaClass.simpleName}: Application is ${application.javaClass.name}")
             finish()
             return
         }
@@ -79,9 +81,15 @@ abstract class InstantActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event) || escapeAsBack(event)
     }
 
-    fun closeInstantly() = leave { finishAndRemoveTask() }
+    fun closeInstantly(): Unit {
+        Log.i(TAG, "finishAndRemoveTask activity=${javaClass.simpleName} task=$taskId")
+        leave { finishAndRemoveTask() }
+    }
 
-    fun backInstantly() = leave { moveTaskToBack(true) }
+    fun backInstantly(): Unit {
+        Log.i(TAG, "moveTaskToBack activity=${javaClass.simpleName} task=$taskId")
+        leave { moveTaskToBack(true) }
+    }
 
     /** Android animates a task closing or going to the back whatever the app asks. */
     private fun leave(then: () -> Unit) {
@@ -129,6 +137,7 @@ abstract class InstantActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val TAG = "instant-activity"
         private const val SEE_THROUGH_MS = 80L
 
         fun startInstantly(

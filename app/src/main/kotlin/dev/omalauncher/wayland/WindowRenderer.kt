@@ -2,6 +2,7 @@ package dev.omalauncher.wayland
 
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Choreographer
 import androidx.annotation.AnyThread
 import java.util.concurrent.atomic.AtomicBoolean
@@ -41,15 +42,29 @@ class WindowRenderer(
     private val window: XdgToplevel,
     private val translucent: Boolean = false,
 ) {
+    private val rendererId = System.identityHashCode(this)
     private var lastFrame = 0L
 
-    private val thread = HandlerThread("wl-render").apply { start() }
+    private val released = AtomicBoolean(false)
+    private val thread =
+        object : HandlerThread("wl-render") {
+            override fun run() {
+                Log.i(TAG, "thread started renderer=$rendererId thread=$id")
+                try {
+                    super.run()
+                } finally {
+                    Log.i(TAG, "thread stopped renderer=$rendererId thread=$id")
+                }
+            }
+        }.apply { start() }
     private val handler = Handler(thread.looper)
     private var choreographer: Choreographer? = null
     private val frameRequested = AtomicBoolean(false)
 
     private val lock = ReentrantLock()
     private var native = 0L
+    private var attachedSurface: android.view.Surface? = null
+    private var attachGeneration = 0L
     private var width = 0
     private var height = 0
 
@@ -78,40 +93,149 @@ class WindowRenderer(
     var scene: List<Layer> = emptyList()
         private set
 
+    val identity get() = rendererId
+
+    val isReleased get() = released.get()
+
+    val threadAlive get() = thread.isAlive
+
     fun attach(
         surface: android.view.Surface,
         w: Int,
         h: Int,
     ) {
-        lock.withLock {
-            if (native != 0L) Native.windowRelease(native)
-            native = Native.windowCreate(surface, w, h, translucent)
-            width = w
-            height = h
-            buffers = BufferDamage()
-            redrawAll = true
+        val retryGeneration =
+            lock.withLock {
+                if (released.get()) {
+                    Log.e(TAG, "cannot attach released renderer=$rendererId surface=${System.identityHashCode(surface)}")
+                    return
+                }
+                attachGeneration++
+                attachedSurface = surface
+                width = w
+                height = h
+                if (native != 0L) {
+                    Log.i(TAG, "replacing native window renderer=$rendererId native=$native")
+                    Native.windowRelease(native)
+                }
+                native = 0L
+                if (createNativeLocked(surface)) null else attachGeneration
+            }
+        if (retryGeneration == null) {
+            Log.i(TAG, "surface attached renderer=$rendererId surface=${System.identityHashCode(surface)} size=${w}x$h")
+            requestFrame()
+        } else {
+            scheduleAttachRetry(surface, retryGeneration, attempt = 1)
         }
-        requestFrame()
+    }
+
+    private fun createNativeLocked(surface: android.view.Surface): Boolean {
+        val created = Native.windowCreate(surface, width, height, translucent)
+        if (created == 0L) {
+            Log.e(
+                TAG,
+                "native window creation failed renderer=$rendererId surface=${System.identityHashCode(surface)} " +
+                    "valid=${surface.isValid} size=${width}x$height",
+            )
+            return false
+        }
+        native = created
+        buffers = BufferDamage()
+        redrawAll = true
+        Log.i(TAG, "native window attached renderer=$rendererId native=$created surface=${System.identityHashCode(surface)}")
+        return true
+    }
+
+    private fun scheduleAttachRetry(
+        surface: android.view.Surface,
+        generation: Long,
+        attempt: Int,
+    ) {
+        val delay = RETRY_DELAY_MS shl (attempt - 1)
+        val posted =
+            handler.postDelayed(
+                {
+                    val result =
+                        lock.withLock {
+                            if (released.get() || generation != attachGeneration || attachedSurface !== surface || native != 0L) {
+                                AttachRetryResult.STALE
+                            } else if (createNativeLocked(surface)) {
+                                AttachRetryResult.ATTACHED
+                            } else {
+                                AttachRetryResult.FAILED
+                            }
+                        }
+                    when (result) {
+                        AttachRetryResult.ATTACHED -> {
+                            Log.i(
+                                TAG,
+                                "native window recovered renderer=$rendererId surface=${System.identityHashCode(surface)} retries=$attempt",
+                            )
+                            requestFrame()
+                        }
+                        AttachRetryResult.FAILED -> {
+                            if (attempt < MAX_ATTACH_RETRIES) {
+                                scheduleAttachRetry(surface, generation, attempt + 1)
+                            } else {
+                                Log.e(
+                                    TAG,
+                                    "native window creation retries exhausted renderer=$rendererId " +
+                                        "surface=${System.identityHashCode(surface)} retries=$attempt",
+                                )
+                            }
+                        }
+                        AttachRetryResult.STALE -> Unit
+                    }
+                },
+                delay,
+            )
+        if (!posted) {
+            Log.e(TAG, "could not schedule native window retry renderer=$rendererId surface=${System.identityHashCode(surface)}")
+        }
     }
 
     /** SurfaceHolder requires that no frame uses the surface once this returns. */
-    fun detach() =
-        lock.withLock {
-            if (native != 0L) Native.windowRelease(native)
-            native = 0L
-        }
+    fun detach() = lock.withLock { detachLocked() }
 
     fun release() {
-        detach()
-        thread.quitSafely()
+        lock.withLock {
+            if (!released.compareAndSet(false, true)) {
+                Log.w(TAG, "renderer already released renderer=$rendererId")
+                return
+            }
+            detachLocked()
+        }
+        val stopped = thread.quitSafely()
+        Log.i(TAG, "thread stop requested renderer=$rendererId thread=${thread.id} accepted=$stopped")
+    }
+
+    private fun detachLocked() {
+        val surface = attachedSurface
+        val releasedNative = native
+        attachGeneration++
+        attachedSurface = null
+        if (releasedNative != 0L) Native.windowRelease(releasedNative)
+        native = 0L
+        Log.i(
+            TAG,
+            "surface detached renderer=$rendererId native=$releasedNative surface=${surface?.let(System::identityHashCode)}",
+        )
     }
 
     @AnyThread
     fun requestFrame() {
+        if (released.get()) {
+            Log.e(TAG, "frame requested after renderer release renderer=$rendererId")
+            return
+        }
         if (!frameRequested.compareAndSet(false, true)) return
-        handler.post {
-            val c = choreographer ?: Choreographer.getInstance().also { choreographer = it }
-            c.postFrameCallback(callback)
+        if (!handler.post {
+                val c = choreographer ?: Choreographer.getInstance().also { choreographer = it }
+                c.postFrameCallback(callback)
+            }
+        ) {
+            frameRequested.set(false)
+            Log.e(TAG, "frame request rejected renderer=$rendererId threadAlive=${thread.isAlive}")
         }
     }
 
@@ -245,7 +369,17 @@ class WindowRenderer(
 
     val hasPopups get() = scene.any { it.inPopup }
 
+    private enum class AttachRetryResult {
+        ATTACHED,
+        FAILED,
+        STALE,
+    }
+
     private companion object {
+        const val TAG = "wl-renderer"
+        const val MAX_ATTACH_RETRIES = 5
+        const val RETRY_DELAY_MS = 100L
+
         /** Linux apps draw in software under proot: following a 120 Hz screen took twice the CPU and battery. */
         const val MIN_INTERVAL = 1_000_000_000L / 60 * 3 / 4
     }

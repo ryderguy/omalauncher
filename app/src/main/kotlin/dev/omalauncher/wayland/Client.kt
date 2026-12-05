@@ -114,11 +114,12 @@ class Client(
     ) {
         Log.w(TAG, "protocol error on $objectId: $message")
         send(Event(1, 0).obj(objectId).uint(code).string(message))
-        disconnect()
+        disconnect("protocol error on object=$objectId code=$code")
     }
 
-    fun disconnect() {
+    fun disconnect(reason: String = "unspecified") {
         if (!open.compareAndSet(true, false)) return
+        Log.i(TAG, "disconnect requested client=${System.identityHashCode(this)} fd=$fd reason=$reason")
         outbox.put(CLOSE)
     }
 
@@ -169,11 +170,12 @@ class Client(
         val len = buf.position()
         buf.clear()
         if (len == 0) return true
-        val ok = Native.send(fd, buf, len, sendFds, nfds) >= 0
+        val result = Native.send(fd, buf, len, sendFds, nfds)
+        val ok = result >= 0
         sent.forEach(Event::releaseFd)
         sent.clear()
         if (ok) return true
-        disconnect()
+        disconnect("Wayland socket send failed: $result")
         return false
     }
 
@@ -185,7 +187,10 @@ class Client(
         try {
             while (alive) {
                 val n = Native.recv(fd, buf, len, fdTmp)
-                if (n <= 0) break
+                if (n <= 0) {
+                    disconnect(if (n == 0) "peer closed Wayland socket" else "Wayland socket receive failed: $n")
+                    break
+                }
                 for (i in 1..fdTmp[0]) fds.addLast(fdTmp[i])
                 len += n
                 var pos = 0
@@ -219,7 +224,7 @@ class Client(
                 len -= pos
             }
         } finally {
-            disconnect()
+            disconnect("client reader finished")
             writer.join(1000)
             Native.shutdown(fd)
             synchronized(server) {
@@ -232,7 +237,7 @@ class Client(
             }
             fds.forEach(Native::close)
             Native.close(fd)
-            Log.i(TAG, "client disconnected")
+            Log.i(TAG, "client disconnected client=${System.identityHashCode(this)} fd=$fd")
         }
     }
 

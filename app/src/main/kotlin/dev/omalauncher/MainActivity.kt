@@ -137,9 +137,17 @@ class MainActivity : ComponentActivity() {
                         if (data.scheme == "omarchy" && data.host == "window") task to data.lastPathSegment else null
                     }
                 }
-            val stale = windows.filter { (_, handle) -> runtime.wm.windowByHandle(handle) == null }.map { it.first }
+            val stale = windows.filter { (_, handle) -> runtime.wm.windowByHandle(handle) == null }
             // Android throws on finishing a task that's already gone.
-            if (stale.isNotEmpty()) withContext(Dispatchers.IO) { stale.forEach { runCatching { it.finishAndRemoveTask() } } }
+            if (stale.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    stale.forEach { (task, handle) ->
+                        val taskId = runCatching { task.taskInfo?.taskId }.getOrNull()
+                        Log.i("main", "removing stale Linux window task=$taskId handle=$handle")
+                        runCatching { task.finishAndRemoveTask() }
+                    }
+                }
+            }
         }
     }
 

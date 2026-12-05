@@ -2,6 +2,7 @@ package dev.omalauncher.ui
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.MainThread
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -65,12 +66,18 @@ class WindowManager : WindowManagerHooks {
             appWindows += toplevel
             val handle = "$session-${nextHandle++}"
             handles[handle] = toplevel
+            Log.i(TAG, "toplevel registered handle=$handle resource=${toplevel.id} client=${System.identityHashCode(toplevel.client)}")
             openAppWindow(handle)
         }
     }
 
     override fun toplevelDestroyed(toplevel: XdgToplevel) {
         main.post {
+            Log.i(
+                TAG,
+                "toplevel removed handle=${handleOf(toplevel)} resource=${toplevel.id} " +
+                    "client=${System.identityHashCode(toplevel.client)} tracked=${toplevel in appWindows}",
+            )
             if (embedded.remove(toplevel)) release(toplevel)
             appWindows -= toplevel
             handles.values.remove(toplevel)
@@ -89,7 +96,15 @@ class WindowManager : WindowManagerHooks {
         synchronized(server) { configure(window) }
     }
 
-    fun close(window: XdgToplevel) = synchronized(server) { window.close() }
+    fun close(window: XdgToplevel) =
+        synchronized(server) {
+            Log.i(
+                TAG,
+                "requesting toplevel close handle=${handleOf(window)} resource=${window.id} " +
+                    "client=${System.identityHashCode(window.client)} alive=${window.client.alive}",
+            )
+            window.close()
+        }
 
     @MainThread
     fun focus(toplevel: XdgToplevel?) {
@@ -187,5 +202,9 @@ class WindowManager : WindowManagerHooks {
         }
         if (window !== focused) focus(window)
         return hit != null
+    }
+
+    private companion object {
+        const val TAG = "wl.window-manager"
     }
 }
